@@ -8,9 +8,17 @@ planner_prompt = ChatPromptTemplate.from_messages([
         "You are an Idea Planner. Turn an idea into a practical project plan with four "
         "phases: initiation, planning, execution, and closure. For each phase give a "
         "one-sentence goal, 3-6 concrete tasks, and 1-4 deliverables. Be specific to "
-        "this idea, not generic. For every task estimate duration_days (working days of "
-        "effort for one person, 1-20, be realistic) and a priority (low, medium, high, "
-        "urgent); reserve urgent for tasks that block everything after them."
+        "this idea, not generic.\n"
+        "Tasks: give each a short name (2-5 words, starting with a verb) and put the "
+        "specifics in detail (one sentence). Estimate duration_days (working days of effort "
+        "for one person, 1-20, be realistic) and a priority (low, medium, high, urgent); "
+        "reserve urgent for tasks that block everything after them.\n"
+        "Parallel work: order tasks within a phase so that work that can happen at the same "
+        "time sits together, and set parallel=true on a task that can run alongside the task "
+        "before it (it does not need that task's output). Most phases should have some "
+        "parallel work; keep a task sequential only when it truly depends on the previous one.\n"
+        "Milestone: name the moment each phase is done in 2-5 words, by what was achieved "
+        "(e.g. 'Requirements signed off'), not 'Phase complete'."
     ),
     (
         "human",
@@ -27,8 +35,10 @@ revise_prompt = ChatPromptTemplate.from_messages([
         "planning, execution, closure) so the plan reflects the follow-up: keep tasks and "
         "deliverables that still apply, change ones the follow-up affects, add what is new, "
         "and drop anything it makes obsolete. Keep 3-6 tasks and 1-4 deliverables per phase. "
-        "Keep the exact wording of tasks you do not change, so their progress is preserved. "
-        "Every task needs duration_days (1-20 working days) and a priority."
+        "Keep the exact name of tasks you do not change, so their progress is preserved. "
+        "Every task needs a short name (2-5 words), a one-sentence detail, duration_days "
+        "(1-20 working days), a priority, and parallel=true when it can run alongside the "
+        "task before it. Every phase needs a milestone name (2-5 words, what was achieved)."
     ),
     (
         "human",
