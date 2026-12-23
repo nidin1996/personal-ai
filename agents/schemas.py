@@ -5,8 +5,12 @@ TAG_COUNT = 5
 
 class ConceptCard(BaseModel):
     title: str = Field(description="Short, memorable 3-6 word title for the idea.")
+    scope: str = Field(
+        description="1-2 plain sentences stating the problem, who it is for, and the core "
+        "solution. Used to compare ideas, so be specific and leave out filler."
+    )
     tags: list[str] = Field(
-        description=f"Exactly {TAG_COUNT} short, lowercase topic tags for grouping ideas.",
+        description=f"Exactly {TAG_COUNT} short, lowercase topic tags for grouping ideas into categories.",
         min_length=TAG_COUNT,
         max_length=TAG_COUNT,
     )
@@ -22,6 +26,17 @@ class ConceptCard(BaseModel):
             if tag and tag not in seen:
                 seen.append(tag)
         return seen[:TAG_COUNT]
+
+
+class ContinuationVerdict(BaseModel):
+    is_continuation: bool = Field(
+        description="True only if the new idea extends, refines or adds to one of the "
+        "candidate ideas. False if it is a different idea, even on a similar topic."
+    )
+    idea_id: int | None = Field(
+        default=None, description="The id of the idea it continues, or null if none."
+    )
+    reason: str = Field(description="One sentence explaining the decision.")
 
 
 class Phase(BaseModel):
@@ -43,3 +58,4 @@ class IdeaPlan(BaseModel):
     closure: Phase = Field(
         description="Hand over, measure results against goals, and capture lessons learned."
     )
+
