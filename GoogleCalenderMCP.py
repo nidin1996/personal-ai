@@ -10,7 +10,7 @@ from mcp.server.mcpserver import MCPServer
 # Read/write scope for Google Calendar
 SCOPES = ["https://www.googleapis.com/auth/calendar"]
 
-# Default to your specific calendar ID from env, fallback to 'primary'
+# Default to your specific calendar ID from env
 DEFAULT_CALENDAR_ID = keyring.get_password("GoogleCalender", "default")
 CREDENTIALS_FILE = os.environ.get("GOOGLE_CREDENTIALS_PATH", "credentials.json")
 TOKEN_FILE = os.environ.get("GOOGLE_TOKEN_PATH", "token.json")
@@ -36,7 +36,7 @@ def get_calendar_service():
             token.write(creds.to_json())
 
     return build("calendar", "v3", credentials=creds)
-
+"""
 @mcp.tool()
 def list_upcoming_events(max_results: int = 10) -> str:
     """List upcoming events from the target Google Calendar."""
@@ -98,3 +98,4 @@ def create_event(
 
 if __name__ == "__main__":
     mcp.run()
+"""
