@@ -1,3 +1,4 @@
+from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 TAG_COUNT = 5
@@ -39,10 +40,28 @@ class ContinuationVerdict(BaseModel):
     reason: str = Field(description="One sentence explaining the decision.")
 
 
+Priority = Literal["low", "medium", "high", "urgent"]
+
+
+class PlanTask(BaseModel):
+    name: str = Field(description="A concrete task, starting with a verb.")
+    duration_days: int = Field(
+        default=1, ge=1, le=20,
+        description="Estimated effort in working days for one person (1-20).",
+    )
+    priority: Priority = Field(default="medium", description="low, medium, high or urgent.")
+
+
 class Phase(BaseModel):
     goal: str = Field(description="What this phase must achieve, in one sentence.")
-    tasks: list[str] = Field(description="3-6 concrete tasks to carry out in this phase.")
+    tasks: list[PlanTask] = Field(description="3-6 concrete tasks to carry out in this phase.")
     deliverables: list[str] = Field(description="1-4 outputs that mark this phase as done.")
+
+    @field_validator("tasks", mode="before")
+    @classmethod
+    def accept_plain_strings(cls, tasks: list) -> list:
+        # Plans saved before tasks had durations stored plain strings.
+        return [{"name": t} if isinstance(t, str) else t for t in tasks]
 
 
 class IdeaPlan(BaseModel):
@@ -59,3 +78,25 @@ class IdeaPlan(BaseModel):
         description="Hand over, measure results against goals, and capture lessons learned."
     )
 
+
+class TimeBlock(BaseModel):
+    task_id: str = Field(description="The id of the task from the list you were given.")
+    start: str = Field(description="Start time today, 24-hour HH:MM.")
+    end: str = Field(description="End time today, 24-hour HH:MM.")
+    reason: str = Field(description="Very short reason for this slot and length.")
+
+
+class TimeBlockPlan(BaseModel):
+    blocks: list[TimeBlock] = Field(description="Focus blocks for today, in time order.")
+
+
+class CopilotIntent(BaseModel):
+    intent: Literal["new_idea", "revise_idea", "edit_schedule"] = Field(
+        description=(
+            "new_idea: the user describes a new idea or project to plan. "
+            "revise_idea: the user changes what the idea is (adds or drops features, "
+            "pivots, changes audience or scope). "
+            "edit_schedule: anything else, such as moving dates, changing durations, "
+            "statuses or owners, deleting tasks, or asking a question about the plan."
+        )
+    )
