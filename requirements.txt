@@ -2,3 +2,11 @@ langchain
 pydantic
 python-dotenv
 
+langchain-ollama
+jsonschema
+starlette
+uvicorn
+keyring
+google-api-python-client
+google-auth-oauthlib
+mcp
