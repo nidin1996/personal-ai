@@ -87,13 +87,6 @@ def find_similar_ideas(embedding: list[float], min_score: float, k: int = 5) -> 
     return sorted(scored, key=lambda m: m["score"], reverse=True)[:k]
 
 
-def ideas_missing_embedding() -> list[sqlite3.Row]:
-    with _connect() as conn:
-        return conn.execute(
-            "SELECT id, raw_text, title FROM ideas WHERE embedding IS NULL OR scope IS NULL"
-        ).fetchall()
-
-
 def set_scope_and_embedding(idea_id: int, scope: str, embedding: list[float]) -> None:
     with _connect() as conn:
         conn.execute(
