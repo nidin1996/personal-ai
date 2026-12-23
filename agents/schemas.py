@@ -125,3 +125,52 @@ class ContextualizedMessage(BaseModel):
         description="True if the message changes, extends or refers to the idea in focus. "
         "False if it introduces a different idea."
     )
+
+Weekday = Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+ALL_DAYS: list[str] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+class ManualEntry(BaseModel):
+    """A recurring commitment typed in by hand (e.g. 'apply for jobs 1h every
+    weekday'). Not an idea: no extraction or planning, it goes straight into
+    the calendar as a protected, recurring time slot."""
+
+    title: str = Field(description="Short name for the calendar event, 2-6 words (e.g. 'Apply for jobs').")
+    minutes: int | None = Field(
+        default=None, ge=5, le=480,
+        description="Length of each session in minutes. null if the user did not say.",
+    )
+    days: list[Weekday] = Field(
+        default_factory=lambda: list(ALL_DAYS),
+        description="Days it repeats on. Every day unless the user says otherwise "
+        "('weekdays' = mon-fri, 'weekends' = sat-sun).",
+    )
+    window: Literal["morning", "afternoon", "evening", "any"] = Field(
+        default="any",
+        description="Preferred part of the day: morning (06-12), afternoon (12-17), "
+        "evening (17-22), or any (working hours).",
+    )
+    at_time: str | None = Field(
+        default=None, description="Exact start time HH:MM (24h) if the user gave one, else null."
+    )
+    start_date: str | None = Field(
+        default=None, description="First day YYYY-MM-DD if the user gave one, else null (today)."
+    )
+    end_date: str | None = Field(
+        default=None,
+        description="Last day YYYY-MM-DD if the user gave a period or deadline, else null "
+        "(repeat indefinitely).",
+    )
+    notes: str = Field(default="", description="Anything else the user said that belongs in the event description.")
+
+    @field_validator("days", mode="before")
+    @classmethod
+    def normalize_days(cls, days):
+        if not days:
+            return list(ALL_DAYS)
+        out = []
+        for d in days:
+            d = str(d).strip().lower()[:3]
+            if d in ALL_DAYS and d not in out:
+                out.append(d)
+        return sorted(out, key=ALL_DAYS.index) or list(ALL_DAYS)
