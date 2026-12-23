@@ -8,7 +8,9 @@ planner_prompt = ChatPromptTemplate.from_messages([
         "You are an Idea Planner. Turn an idea into a practical project plan with four "
         "phases: initiation, planning, execution, and closure. For each phase give a "
         "one-sentence goal, 3-6 concrete tasks, and 1-4 deliverables. Be specific to "
-        "this idea, not generic."
+        "this idea, not generic. For every task estimate duration_days (working days of "
+        "effort for one person, 1-20, be realistic) and a priority (low, medium, high, "
+        "urgent); reserve urgent for tasks that block everything after them."
     ),
     (
         "human",
@@ -24,7 +26,9 @@ revise_prompt = ChatPromptTemplate.from_messages([
         "follow-up that continues their original idea. Update the four phases (initiation, "
         "planning, execution, closure) so the plan reflects the follow-up: keep tasks and "
         "deliverables that still apply, change ones the follow-up affects, add what is new, "
-        "and drop anything it makes obsolete. Keep 3-6 tasks and 1-4 deliverables per phase."
+        "and drop anything it makes obsolete. Keep 3-6 tasks and 1-4 deliverables per phase. "
+        "Keep the exact wording of tasks you do not change, so their progress is preserved. "
+        "Every task needs duration_days (1-20 working days) and a priority."
     ),
     (
         "human",
