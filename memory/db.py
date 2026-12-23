@@ -45,6 +45,18 @@ def init_db() -> None:
             if col not in cols:
                 conn.execute(f"ALTER TABLE ideas ADD COLUMN {col} TEXT")
 
+        # Conversation memory: every message, and which idea it was about.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS conversation (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session TEXT NOT NULL,
+                role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+                content TEXT NOT NULL,
+                idea_id INTEGER,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
 
 def save_idea(raw_text: str, card: ConceptCard, plan: IdeaPlan, embedding: list[float]) -> int:
     with _connect() as conn:
@@ -119,3 +131,113 @@ def get_plan(idea_id: int) -> tuple[str, IdeaPlan] | None:
     if row is None:
         return None
     return row["title"], IdeaPlan.model_validate_json(row["plan"])
+
+
+# ---------- conversation memory ----------
+
+def add_turn(role: str, content: str, idea_id: int | None = None, session: str = "cli") -> None:
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO conversation (session, role, content, idea_id) VALUES (?, ?, ?, ?)",
+            (session, role, content, idea_id),
+        )
+
+
+def recent_turns(limit: int = 10, session: str = "cli") -> list[sqlite3.Row]:
+    """The last `limit` messages, oldest first."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT role, content, idea_id, created_at FROM conversation "
+            "WHERE session = ? ORDER BY id DESC LIMIT ?",
+            (session, limit),
+        ).fetchall()
+    return list(reversed(rows))
+
+
+def focused_idea_id(session: str = "cli") -> int | None:
+    """The idea the conversation is currently about: the most recent one mentioned."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT idea_id FROM conversation WHERE session = ? AND idea_id IS NOT NULL "
+            "ORDER BY id DESC LIMIT 1",
+            (session,),
+        ).fetchone()
+    return row["idea_id"] if row else None
+
+
+def clear_conversation(session: str = "cli") -> None:
+    with _connect() as conn:
+        conn.execute("DELETE FROM conversation WHERE session = ?", (session,))
+
+
+def set_plan(idea_id: int, plan: IdeaPlan) -> None:
+    """Replace an idea's plan without adding a follow-up note (used by replan)."""
+    with _connect() as conn:
+        conn.execute("UPDATE ideas SET plan = ? WHERE id = ?", (plan.model_dump_json(), idea_id))
+
+
+# ---------- routines (manual entries) ----------
+
+def _ensure_routines(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS routines (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            minutes INTEGER NOT NULL,
+            days TEXT NOT NULL,          -- JSON list, e.g. ["mon","tue"]
+            start_time TEXT NOT NULL,    -- HH:MM local time
+            start_date TEXT NOT NULL,
+            end_date TEXT,               -- NULL = indefinitely
+            notes TEXT NOT NULL DEFAULT '',
+            event_id TEXT,
+            event_link TEXT,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+
+def save_routine(title: str, minutes: int, days: list[str], start_time: str, start_date: str,
+                 end_date: str | None, notes: str, event_id: str, event_link: str) -> int:
+    with _connect() as conn:
+        _ensure_routines(conn)
+        cur = conn.execute(
+            """INSERT INTO routines (title, minutes, days, start_time, start_date, end_date, notes, event_id, event_link)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (title, minutes, json.dumps(days), start_time, start_date, end_date, notes, event_id, event_link),
+        )
+        return int(cur.lastrowid)
+
+
+def list_routines(active_only: bool = True) -> list[sqlite3.Row]:
+    with _connect() as conn:
+        _ensure_routines(conn)
+        sql = "SELECT * FROM routines" + (" WHERE active = 1" if active_only else "") + " ORDER BY start_time"
+        return conn.execute(sql).fetchall()
+
+
+def get_routine(routine_id: int) -> sqlite3.Row | None:
+    with _connect() as conn:
+        _ensure_routines(conn)
+        return conn.execute("SELECT * FROM routines WHERE id = ?", (routine_id,)).fetchone()
+
+
+def deactivate_routine(routine_id: int) -> None:
+    with _connect() as conn:
+        _ensure_routines(conn)
+        conn.execute("UPDATE routines SET active = 0 WHERE id = ?", (routine_id,))
+
+
+def delete_idea(idea_id: int) -> dict | None:
+    """Delete an idea and return what was deleted (None if there was no such idea).
+    Conversation turns about it are kept but no longer point at it, so the
+    conversation's focus moves back to the previous idea."""
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM ideas WHERE id = ?", (idea_id,)).fetchone()
+        if row is None:
+            return None
+        conn.execute("UPDATE conversation SET idea_id = NULL WHERE idea_id = ?", (idea_id,))
+        conn.execute("DELETE FROM ideas WHERE id = ?", (idea_id,))
+    deleted = dict(row)
+    deleted.pop("embedding", None)  # large and re-computable
+    return deleted
