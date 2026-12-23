@@ -32,20 +32,22 @@ def _latest_board(up_to: date) -> Path | None:
     return boards[-1] if boards else None
 
 
-def sync_boards(up_to: date | None = None) -> int:
-    """Copy cards you moved on the latest board back into the idea plans.
+def _was_changed(card: dict) -> bool:
+    """True if the card was edited in Jantt since it was built."""
+    f = card.get("fields") or {}
+    if card.get("status") != f.get("statusAtBuild"):
+        return True
+    return "progressAtBuild" in f and card.get("progress") != f["progressAtBuild"]
 
-    Only cards whose status differs from the status they were built with are
-    copied, so an untouched card never overwrites a change made in the idea's
-    own Gantt view. Returns how many tasks changed."""
-    board = _latest_board(up_to or date.today())
-    if board is None:
-        return 0
 
+def push_changes(cards: list[dict]) -> int:
+    """Copy status/progress from edited cards (board or combined view) back into
+    the idea plans. Untouched cards are ignored, so they never overwrite a change
+    made in an idea's own Gantt view. Returns how many tasks changed."""
     moved: dict[tuple[int, str], dict] = {}
-    for card in (read_doc(board) or {}).get("tasks", []):
+    for card in cards:
         f = card.get("fields") or {}
-        if "ideaId" in f and "sourceTaskId" in f and card.get("status") != f.get("statusAtBuild"):
+        if "ideaId" in f and "sourceTaskId" in f and _was_changed(card):
             moved[(int(f["ideaId"]), f["sourceTaskId"])] = card
 
     changed = 0
@@ -57,7 +59,7 @@ def sync_boards(up_to: date | None = None) -> int:
             card = moved.get((idea_id, task["id"]))
             if not card:
                 continue
-            status = card["status"]
+            status = card.get("status", task.get("status"))
             progress = 1.0 if status in DONE_STATUSES else card.get("progress", task.get("progress", 0.0))
             if (status, progress) != (task.get("status"), task.get("progress")):
                 task["status"], task["progress"] = status, progress
@@ -65,6 +67,27 @@ def sync_boards(up_to: date | None = None) -> int:
         if dirty:
             write_doc(path, doc)
     return changed
+
+
+def sync_boards(up_to: date | None = None) -> int:
+    """Copy cards you moved on the latest board back into the idea plans."""
+    board = _latest_board(up_to or date.today())
+    if board is None:
+        return 0
+    return push_changes((read_doc(board) or {}).get("tasks", []))
+
+
+def _routines_today(day: date) -> list:
+    import json
+    from memory.db import list_routines
+
+    weekday = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"][day.weekday()]
+    return [
+        r for r in list_routines()
+        if weekday in json.loads(r["days"])
+        and r["start_date"] <= day.isoformat()
+        and (r["end_date"] is None or day.isoformat() <= r["end_date"])
+    ]
 
 
 def build_board(day: date | None = None) -> tuple[Path, int]:
@@ -85,7 +108,7 @@ def build_board(day: date | None = None) -> tuple[Path, int]:
                 continue
             if date.fromisoformat(task["start"]) > day:
                 continue  # not started yet
-            card_id = f"{day.isoformat()}-{task['id']}"
+            card_id = f"{day.isoformat()}-i{idea_id}-{task['id']}"  # task ids repeat across ideas
             prior = existing.get(card_id, {})
             overdue = date.fromisoformat(task["end"]) < day
             cards.append({
@@ -108,18 +131,46 @@ def build_board(day: date | None = None) -> tuple[Path, int]:
                     "durationDays": (task.get("fields") or {}).get("durationDays", 1),
                     "plannedEnd": task["end"],
                     "statusAtBuild": task.get("status", "not-started"),
+                    "progressAtBuild": task.get("progress", 0.0),
                 },
             })
             categories[cat] = {"label": doc["meta"]["title"], "color": IDEA_COLORS[i % len(IDEA_COLORS)]}
 
+    # Today's routines (manual entries) as cards. They already have a calendar
+    # slot, so the time blocker skips them; their status lives only on the board.
+    for r in _routines_today(day):
+        card_id = f"{day.isoformat()}-r{r['id']}"
+        prior = existing.get(card_id, {})
+        cards.append({
+            "id": card_id,
+            "label": r["title"],
+            "category": "routines",
+            "start": day.isoformat(),
+            "end": day.isoformat(),
+            "status": prior.get("status", "not-started"),
+            "progress": prior.get("progress", 0.0),
+            "priority": "high",
+            "notes": f"Routine · {r['start_time']} for {r['minutes']} min (in your calendar)",
+            "fields": {"routineId": r["id"], "time": r["start_time"]},
+        })
+        categories["routines"] = {"label": "Routines", "color": "#EF4444"}
+
     # Cards already finished today stay on today's board, so you can see them.
     built_ids = {c["id"] for c in cards}
     for card_id, card in existing.items():
+        idea = (card.get("fields") or {}).get("ideaId")
+        if idea is not None and not (Path(PLANS_DIR) / f"idea-{idea}.json").exists():
+            continue  # the idea was removed
         if card_id not in built_ids and card.get("status") in DONE_STATUSES:
             cards.append(card)
             categories.setdefault(card["category"], {"label": card["category"], "color": "#94A3B8"})
 
-    cards.sort(key=lambda c: (PRIORITY_RANK.get(c.get("priority"), 2), c["fields"].get("plannedEnd", "")))
+    cards.sort(key=lambda c: (
+        0 if "routineId" in c["fields"] else 1,
+        c["fields"].get("time", ""),
+        PRIORITY_RANK.get(c.get("priority"), 2),
+        c["fields"].get("plannedEnd", ""),
+    ))
     board = {
         "$schema": SCHEMA_URL,
         "meta": {
@@ -137,6 +188,10 @@ def build_board(day: date | None = None) -> tuple[Path, int]:
 
 
 def open_cards(day: date | None = None) -> list[dict]:
-    """Unfinished cards on the day's board (used by the time blocker)."""
+    """Unfinished idea cards on the day's board (used by the time blocker).
+    Routines are left out: they already have their own calendar slot."""
     doc = read_doc(board_path(day or date.today())) or {}
-    return [c for c in doc.get("tasks", []) if c.get("status") not in DONE_STATUSES]
+    return [
+        c for c in doc.get("tasks", [])
+        if c.get("status") not in DONE_STATUSES and "routineId" not in (c.get("fields") or {})
+    ]
