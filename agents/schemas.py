@@ -44,16 +44,29 @@ Priority = Literal["low", "medium", "high", "urgent"]
 
 
 class PlanTask(BaseModel):
-    name: str = Field(description="A concrete task, starting with a verb.")
+    name: str = Field(description="Short task name, 2-5 words, starting with a verb (e.g. 'Design color picker UI').")
+    detail: str = Field(
+        default="", description="One sentence saying what exactly the task involves."
+    )
     duration_days: int = Field(
         default=1, ge=1, le=20,
         description="Estimated effort in working days for one person (1-20).",
     )
     priority: Priority = Field(default="medium", description="low, medium, high or urgent.")
+    parallel: bool = Field(
+        default=False,
+        description="True if this task can run at the same time as the previous task in "
+        "this phase (it does not need that task's result). False if it must wait for it.",
+    )
 
 
 class Phase(BaseModel):
     goal: str = Field(description="What this phase must achieve, in one sentence.")
+    milestone: str = Field(
+        default="",
+        description="Short name for the moment this phase is done, 2-5 words, naming what "
+        "was achieved (e.g. 'Requirements signed off', 'Beta in users' hands').",
+    )
     tasks: list[PlanTask] = Field(description="3-6 concrete tasks to carry out in this phase.")
     deliverables: list[str] = Field(description="1-4 outputs that mark this phase as done.")
 
@@ -99,4 +112,16 @@ class CopilotIntent(BaseModel):
             "edit_schedule: anything else, such as moving dates, changing durations, "
             "statuses or owners, deleting tasks, or asking a question about the plan."
         )
+    )
+
+
+class ContextualizedMessage(BaseModel):
+    standalone: str = Field(
+        description="The user's latest message rewritten so it makes sense on its own: "
+        "replace 'it', 'that', 'the app' etc. with what they refer to. Keep the user's "
+        "meaning and wording otherwise; do not add new requirements."
+    )
+    about_focused_idea: bool = Field(
+        description="True if the message changes, extends or refers to the idea in focus. "
+        "False if it introduces a different idea."
     )
