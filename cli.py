@@ -8,7 +8,6 @@ from memory.db import (
     find_similar_ideas,
     get_idea,
     get_plan,
-    ideas_missing_embedding,
     init_db,
     list_ideas,
     save_idea,
@@ -33,22 +32,9 @@ def print_plan(plan: IdeaPlan) -> None:
     print()
 
 
-def backfill() -> None:
-    """Give ideas saved before scope matching existed a scope and an embedding."""
-    missing = ideas_missing_embedding()
-    if not missing:
-        return
-    print(f"Preparing {len(missing)} older idea(s) for matching (one-time)...")
-    for row in missing:
-        scope = extract_idea(row["raw_text"]).scope
-        set_scope_and_embedding(row["id"], scope, embed(scope))
-        print(f"  #{row['id']} — {row['title']}: done")
-    print()
-
-
 def main():
     init_db()
-    backfill()
+
     print(f"Idea Assistant (CLI) — {HELP}\n")
 
     while True:
