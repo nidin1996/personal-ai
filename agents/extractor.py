@@ -6,7 +6,9 @@ extractor_prompt = ChatPromptTemplate.from_messages([
     (
         "system",
         "You are an Idea Extractor. Read rough, messy notes and produce a Concept Card "
-        "with a short, memorable title (3-6 words) and exactly 5 lowercase topic tags."
+        "with a short, memorable title (3-6 words), a 1-2 sentence scope statement "
+        "(the problem, who it is for, and the core solution), and exactly 5 lowercase "
+        "topic tags."
     ),
     ("human", "Raw idea:\n\n{raw_idea}"),
 ])
