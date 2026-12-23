@@ -6,6 +6,7 @@ across revisions so statuses set in Jantt survive, and ids are never reused
 (Jantt's Copilot refuses to re-add an id it has seen deleted).
 """
 import json
+import re
 import shlex
 import subprocess
 from datetime import date, timedelta
@@ -22,6 +23,7 @@ PHASE_STYLE = {
     "execution": ("Execution", "#F59E0B"),
     "closure": ("Closure", "#10B981"),
 }
+ID_SCHEME = 2  # readable "<wbs>-<name>" task ids
 DONE_STATUSES = {"completed", "done", "skipped", "canceled", "cancelled", "aborted"}
 
 
@@ -49,69 +51,123 @@ def _key(label: str) -> str:
     return " ".join(label.lower().split())
 
 
+def _slug(text: str, words: int = 3) -> str:
+    return "-".join(re.findall(r"[a-z0-9]+", text.lower())[:words]) or "task"
+
+
+def _deps(ids: list[str]):
+    if not ids:
+        return None
+    return ids[0] if len(ids) == 1 else list(ids)
+
+
+def _groups(tasks: list) -> list[list]:
+    """Split a phase's tasks into groups that run at the same time. A task marked
+    parallel joins the group of the task before it; otherwise it starts a new one."""
+    groups: list[list] = []
+    for t in tasks:
+        if t.parallel and groups:
+            groups[-1].append(t)
+        else:
+            groups.append([t])
+    return groups
+
+
 def plan_to_jantt(idea_id: int, title: str, plan: IdeaPlan, previous: dict | None = None) -> dict:
     """Build a Jantt document. `previous` is the idea's current Jantt document, if any:
-    its start date, matching task ids, statuses and progress are kept."""
-    prev_tasks = {
-        _key(t.get("label", "")): t
-        for t in (previous or {}).get("tasks", [])
-        if not t.get("_deleted") and not t.get("milestone")
-    }
+    its start date, matching task ids, statuses and progress are kept.
+
+    Scheduling: phases run one after another. Inside a phase, tasks marked
+    parallel start together with the task before them; the next group waits for
+    all of them, and so does the phase's milestone. Only the longest chain ends
+    up on the critical path.
+
+    Ids look like "2.3-design-color-picker" (WBS + name). An id is never reused:
+    every id ever issued is kept in meta.garamChaiUsedIds, because Jantt's
+    Copilot refuses to re-add an id it has seen deleted.
+    """
     prev_meta = (previous or {}).get("meta", {})
+    prev_live = [t for t in (previous or {}).get("tasks", []) if not t.get("_deleted")]
+    prev_tasks = {_key(t.get("label", "")): t for t in prev_live if not t.get("milestone")}
+    # Files from before readable ids: keep statuses, but issue new readable ids.
+    keep_ids = prev_meta.get("garamChaiIdScheme") == ID_SCHEME
+    used = set(prev_meta.get("garamChaiUsedIds", [])) | {t["id"] for t in prev_live}
     revision = int(prev_meta.get("garamChaiRevision", 0)) + (1 if previous else 0)
     start = date.fromisoformat(prev_meta["start"]) if prev_meta.get("start") else date.today()
     cursor = next_workday(start)
 
-    tasks, last_id, new_n = [], None, 0
-    for phase_name in PHASES:
-        phase = getattr(plan, phase_name)
-        for t in phase.tasks:
-            old = prev_tasks.get(_key(t.name))
-            if old:
-                task_id = old["id"]
-            else:
-                new_n += 1
-                task_id = f"i{idea_id}-r{revision}-{new_n}"
-            end = add_workdays(cursor, t.duration_days)
-            task = {
-                "id": task_id,
-                "label": t.name,
-                "category": phase_name,
-                "phase": PHASE_STYLE[phase_name][0],
-                "start": cursor.isoformat(),
-                "end": end.isoformat(),
-                "priority": t.priority,
-                "status": (old or {}).get("status", "not-started"),
-                "progress": (old or {}).get("progress", 0.0),
-                "fields": {"ideaId": idea_id, "durationDays": t.duration_days},
-            }
-            if last_id:
-                task["dependsOn"] = last_id
-            tasks.append(task)
-            last_id, cursor = task_id, next_workday(end + timedelta(days=1))
+    issued: set[str] = set()
 
-        # A milestone at the end of each phase, carrying its deliverables.
-        milestone_day = date.fromisoformat(tasks[-1]["end"]) if tasks else cursor
-        tasks.append({
-            "id": f"i{idea_id}-{phase_name}-done",
-            "label": f"{PHASE_STYLE[phase_name][0]} complete",
+    def new_id(base: str) -> str:
+        candidate, n = base, 2
+        while candidate in used or candidate in issued:
+            candidate, n = f"{base}-v{n}", n + 1
+        return candidate
+
+    tasks: list[dict] = []
+    waiting_on: list[str] = []  # what the next group must wait for
+    for p_num, phase_name in enumerate(PHASES, 1):
+        phase = getattr(plan, phase_name)
+        phase_label = PHASE_STYLE[phase_name][0]
+        k = 0
+        for group in _groups(phase.tasks):
+            group_ids, group_end = [], cursor
+            for t in group:
+                k += 1
+                old = prev_tasks.get(_key(t.name))
+                task_id = old["id"] if (old and keep_ids) else new_id(f"{p_num}.{k}-{_slug(t.name)}")
+                issued.add(task_id)
+                end = add_workdays(cursor, t.duration_days)
+                task = {
+                    "id": task_id,
+                    "wbs": f"{p_num}.{k}",
+                    "label": t.name,
+                    "category": phase_name,
+                    "phase": phase_label,
+                    "start": cursor.isoformat(),
+                    "end": end.isoformat(),
+                    "priority": t.priority,
+                    "status": (old or {}).get("status", "not-started"),
+                    "progress": (old or {}).get("progress", 0.0),
+                    "fields": {"ideaId": idea_id, "durationDays": t.duration_days},
+                }
+                if t.detail:
+                    task["description"] = t.detail
+                if _deps(waiting_on):
+                    task["dependsOn"] = _deps(waiting_on)
+                tasks.append(task)
+                group_ids.append(task_id)
+                group_end = max(group_end, end)
+            waiting_on, cursor = group_ids, next_workday(group_end + timedelta(days=1))
+
+        # The phase's milestone waits for everything still open in the phase.
+        milestone_day = date.fromisoformat(max(t["end"] for t in tasks)) if tasks else cursor
+        milestone_id = f"M{p_num}-{phase_name}"
+        issued.add(milestone_id)
+        milestone = {
+            "id": milestone_id,
+            "wbs": f"{p_num}.{k + 1}",
+            "label": phase.milestone or f"{phase_label} complete",
             "category": phase_name,
-            "phase": PHASE_STYLE[phase_name][0],
+            "phase": phase_label,
             "start": milestone_day.isoformat(),
             "end": milestone_day.isoformat(),
             "milestone": True,
-            "dependsOn": last_id,
             "notes": "Goal: " + phase.goal + "\nDeliverables:\n- " + "\n- ".join(phase.deliverables),
             "fields": {"ideaId": idea_id},
-        })
-        last_id = tasks[-1]["id"]
+        }
+        if _deps(waiting_on):
+            milestone["dependsOn"] = _deps(waiting_on)
+        tasks.append(milestone)
+        waiting_on = [milestone_id]
+        cursor = next_workday(milestone_day + timedelta(days=1))
 
     return {
         "$schema": SCHEMA_URL,
         "meta": {
-            "title": title,
+            "title": title[:1].upper() + title[1:],
             "start": start.isoformat(),
-            "end": tasks[-1]["end"],
+            "end": max(t["end"] for t in tasks),
             "scale": "week",
             "calendar": "standard",
             "linkRouting": "orthogonal",
@@ -119,6 +175,8 @@ def plan_to_jantt(idea_id: int, title: str, plan: IdeaPlan, previous: dict | Non
             "autoCascade": False,
             "garamChaiIdeaId": idea_id,
             "garamChaiRevision": revision,
+            "garamChaiIdScheme": ID_SCHEME,
+            "garamChaiUsedIds": sorted(used | issued),
         },
         "categories": {k: {"label": v[0], "color": v[1]} for k, v in PHASE_STYLE.items()},
         "tasks": tasks,
