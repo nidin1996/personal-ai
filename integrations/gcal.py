@@ -3,7 +3,7 @@
 Reuses the sign-in (credentials.json / token.json) and calendar id from
 GoogleCalenderMCP.py, so there is one OAuth setup for both.
 """
-from datetime import datetime
+from datetime import datetime, timedelta, timezone as dt_timezone
 
 from GoogleCalenderMCP import DEFAULT_CALENDAR_ID, get_calendar_service
 
@@ -61,3 +61,43 @@ def create_block(summary: str, start: datetime, end: datetime, description: str,
     }
     created = get_calendar_service().events().insert(calendarId=_calendar_id(), body=body).execute()
     return created.get("htmlLink", "")
+
+
+# ---------- recurring routines ----------
+
+RRULE_DAYS = {"mon": "MO", "tue": "TU", "wed": "WE", "thu": "TH", "fri": "FR", "sat": "SA", "sun": "SU"}
+PRIORITY_COLOR = "11"  # Google's "Tomato": stands out from ordinary events
+
+
+def create_recurring(summary: str, first_start: datetime, minutes: int, days: list[str],
+                     until: datetime | None, timezone: str, description: str, routine_key: str) -> dict:
+    """One recurring event series. `until` None = repeats indefinitely."""
+    rule = "RRULE:FREQ=WEEKLY;BYDAY=" + ",".join(RRULE_DAYS[d] for d in days)
+    if until is not None:
+        rule += ";UNTIL=" + until.astimezone(dt_timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    end = first_start + timedelta(minutes=minutes)
+    body = {
+        "summary": summary,
+        "description": description,
+        "start": {"dateTime": first_start.replace(tzinfo=None).isoformat(), "timeZone": timezone},
+        "end": {"dateTime": end.replace(tzinfo=None).isoformat(), "timeZone": timezone},
+        "recurrence": [rule],
+        "colorId": PRIORITY_COLOR,
+        "transparency": "opaque",  # shows as busy, so the time blocker plans around it
+        "reminders": {"useDefault": False, "overrides": [{"method": "popup", "minutes": 10}]},
+        "extendedProperties": {"private": {TAG_KEY: "1", "routine": routine_key}},
+    }
+    return get_calendar_service().events().insert(calendarId=_calendar_id(), body=body).execute()
+
+
+def get_event(event_id: str) -> dict | None:
+    try:
+        event = get_calendar_service().events().get(calendarId=_calendar_id(), eventId=event_id).execute()
+    except Exception:
+        return None
+    return None if event.get("status") == "cancelled" else event
+
+
+def delete_event(event_id: str) -> None:
+    """Deletes the whole series for a recurring event."""
+    get_calendar_service().events().delete(calendarId=_calendar_id(), eventId=event_id).execute()
