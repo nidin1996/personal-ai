@@ -28,6 +28,7 @@ from starlette.applications import Starlette
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
+from agents.contextualizer import contextualize
 from agents.extractor import extract_idea
 from agents.matcher import embed, judge_continuation
 from agents.planner import plan_idea, revise_plan
@@ -139,10 +140,25 @@ def handle_new_idea(text: str, current: dict | None) -> str:
     return _reply(summary, doc, deleted)
 
 
+def resolve_follow_up(messages: list[dict], current: dict | None) -> str:
+    """Conversation memory: the Copilot sends the whole chat with every request,
+    so resolve the latest message against it (and the open idea)."""
+    chat = [(m["role"], m.get("content", "")) for m in messages if m.get("role") in {"user", "assistant"}]
+    if len(chat) < 2:
+        return last_user_message(messages)
+    *history, (_, latest) = chat
+    # Strip the plan JSON from earlier replies: long, and not needed to resolve references.
+    history = [(r, re.sub(r"```json.*?```", "[plan]", c, flags=re.S)) for r, c in history[-10:]]
+    idea_id = idea_id_of(current)
+    row = get_idea(idea_id) if idea_id is not None else None
+    focus = f"#{row['id']} {row['title']}: {row['scope'] or ''}" if row else None
+    return contextualize(latest, history, focus).standalone.strip() or latest
+
+
 def run_agents(messages: list[dict]) -> str | None:
     """Return the agents' reply, or None to pass the request to the plain LLM."""
-    text = last_user_message(messages)
     current = current_plan(messages)
+    text = resolve_follow_up(messages, current)
     intent = classify(text, current)
     if intent == "new_idea":
         return handle_new_idea(text, current)
