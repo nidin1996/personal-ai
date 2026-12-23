@@ -5,14 +5,14 @@ from langchain.embeddings import init_embeddings
 
 load_dotenv()
 
-EXTRACTOR_MODEL = os.getenv("EXTRACTOR_MODEL", "ollama:qwen3:8b")
-PLANNER_MODEL = os.getenv("PLANNER_MODEL", EXTRACTOR_MODEL)
-JUDGE_MODEL = os.getenv("JUDGE_MODEL", EXTRACTOR_MODEL)
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "ollama:nomic-embed-text")
+EXTRACTOR_MODEL = os.getenv("EXTRACTOR_MODEL")
+PLANNER_MODEL = os.getenv("PLANNER_MODEL")
+JUDGE_MODEL = os.getenv("JUDGE_MODEL")
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL")
 # Minimum cosine similarity for a saved idea to be shown to the judge. Kept
 # loose on purpose: the judge filters out false matches.
-SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", "0.5"))
-DB_PATH = os.getenv("DB_PATH", "data/ideas.db")
+SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD"))
+DB_PATH = os.getenv("DB_PATH")
 
 
 def get_llm(model_name: str, temperature: float = 0.2):
