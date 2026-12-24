@@ -74,8 +74,11 @@ A follow-up that continues an open idea keeps that idea's code.
   - **concentrate** if none has
 - Plan files are renamed from `idea-<n>.json` to `idea-<code>.json`.
 
+## Parking an idea
+
+Parking an idea is done with prospects. There is no separate "bench".
+
 ## Not decided yet
 
 - Command words (`WORD_DICT`): `prospect`, `assay`, `refine`, …
-- How the bench (parked ideas and articles) relates to prospects and Jantt notes.
-- Gantt and Kanban layout (next topic).
+- Layout: see `docs/layout.md`.

@@ -47,7 +47,7 @@ ui/
 - Show only **Gantt, Kanban and Notes**.
   - Gantt: planning
   - Kanban: today's work
-  - Notes: bench and reading
+  - Notes: free notes (anything: an article, a software idea, …)
 - Tasks (list), Canvas and Summary are hidden.
 - The shown tabs are a single list, so bringing one back is a one-word change.
 - Where: `apps/playground/src/components/layout/ViewToolbar.tsx` (`allViewTabs`, around line 125).
@@ -94,5 +94,4 @@ The bridge serves both the Copilot and the plan files, so one local process does
 
 ## Not decided yet
 
-- How the bench (parked ideas and articles) uses the Notes tab.
 - Command words (`WORD_DICT`), including one to start the interface.
