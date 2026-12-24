@@ -4,7 +4,7 @@ Status: agreed design, not implemented yet.
 
 ## Codes
 
-| Kind | Code | Example |
+| Item | Code | Example |
 |---|---|---|
 | Prospect (not planned yet) | `YYMMDD-country` | `261224-chile` |
 | Idea (planned) | `YYMMDD-ore` | `261224-malachite` |
@@ -17,8 +17,8 @@ Status: agreed design, not implemented yet.
 chalcopyrite, bornite, chalcocite, covellite, cuprite, malachite, azurite, chrysocolla
 
 - Picked **at random** from the names not held by an open idea.
-- Unique among open ideas, so the name alone identifies one (`idea show malachite`).
-- Freed when the idea is refined or removed. The date keeps old and new ideas apart (`261224-malachite` vs `270315-malachite`).
+- Unique among open ideas, so the name alone identifies one (`show malachite`).
+- Freed when the idea is refined (`done`), parked or dropped. The date keeps old and new ideas apart (`261224-malachite` vs `270315-malachite`).
 - Each ore's colour marks its idea on the Gantt and Kanban:
 
 | Ore | Colour |
@@ -36,8 +36,8 @@ chalcopyrite, bornite, chalcocite, covellite, cuprite, malachite, azurite, chrys
 
 Chile, DRC, Peru, China
 
-- Unique among open prospects, so the name alone identifies one (`prospect show chile`).
-- Freed when the prospect is assayed or removed.
+- Unique among open prospects, so the name alone identifies one (`show chile`).
+- Freed when the prospect is assayed or dropped.
 - Keep it to these four for now; more countries can be added later if needed.
 
 ## Stages
@@ -47,16 +47,39 @@ prospect → concentrate → smelting → refined
 (country)  (ore, planned)  (in progress)  (done: ore name freed)
 ```
 
-- **One way only.** No stage can go back. A concentrate or smelting idea can only move on to refined.
-- **Remove** deletes an idea at any stage, keeps a trash copy and frees its name.
+- **Forward** through the stages, plus one way back: **park**.
+- **Smelting** starts automatically when the first task begins (in the Gantt or on the Kanban).
+- **Refined** is detected when all Gantt tasks are done. garam-chai asks "malachite looks finished, mark it done? [y/N]" (or you type `done malachite`), so an ore is never freed by accident. *(proposed, to confirm)*
+- **Park** (`park malachite`) moves a concentrate or smelting idea back to the prospect line (replaces the earlier "no going back" rule):
+  - it gets a free country, and its ore is freed
+  - it keeps its date, notes and plan
+  - when assayed again it gets a random free ore (maybe a different one), and you are asked "reuse the old plan, or plan again?" *(proposed, to confirm)*
+  - calendar blocks are left as they are
+- **Drop** (`drop <name>`) deletes an item at any stage, keeps a trash copy and frees its name.
 
-## Rules for a new idea
+## Kinds of work
 
-1. An ore name is free: the idea goes straight to **concentrate**. It gets a random free ore and is planned, as today.
-2. All 8 ores are taken: it becomes a **prospect** with a free country. It is **not planned**.
-3. All 8 ores and all 4 countries are taken: garam-chai says so and **does not save** it. Finish or remove something first. The typed text stays in the conversation history.
+| Kind | Examples | Plan phases (proposed) |
+|---|---|---|
+| **software** | C++ colour-palette generator | design → build → test → release |
+| **writing** | Louis Pasteur stamp article; "making my personal-ai" article | research → outline → draft → edit → publish |
 
-A follow-up that continues an open idea keeps that idea's code.
+- Routines (e.g. applying for jobs) are separate; see `docs/workflow.md`.
+- The kind shapes the plan's phases, and shows as a label on the Gantt and Kanban.
+- *(Proposed, to confirm: garam-chai detects the kind itself when it reads the idea.)*
+
+## What happens when you type an idea
+
+You never decide "prospect or idea" yourself. garam-chai checks in this order:
+
+1. **Matches a running idea?** It asks "Add to malachite?" and, on yes, revises that idea's plan.
+2. **Matches a prospect?** It asks "Add to chile?" and, on yes, appends your new thoughts to that prospect. It is not planned. *(proposed, to confirm)*
+3. **New:**
+   - an ore name is free: it goes straight to **concentrate**, gets a random free ore and is planned
+   - all 8 ores are taken: it becomes a **prospect** with a free country, not planned
+   - all 8 ores and all 4 countries are taken: garam-chai says so and **does not save** it. Finish, park or drop something first. The typed text stays in the conversation history.
+
+A follow-up keeps the code of the idea or prospect it was added to.
 
 ## Assaying a prospect
 
@@ -76,9 +99,9 @@ A follow-up that continues an open idea keeps that idea's code.
 
 ## Parking an idea
 
-Parking an idea is done with prospects. There is no separate "bench".
+Parking an idea is done with prospects (`park`). There is no separate "bench".
 
-## Not decided yet
+## See also
 
-- Command words (`WORD_DICT`): `prospect`, `assay`, `refine`, …
-- Layout: see `docs/layout.md`.
+- Commands, automatic steps and the daily board: `docs/workflow.md`
+- Layout: `docs/layout.md`
