@@ -92,6 +92,6 @@ The bridge serves both the Copilot and the plan files, so one local process does
 3. **Copilot check:** the playground's Copilot talks to the bridge, and its edits land in the files.
 4. **Ore colours and stages:** together with the numbering work in `docs/naming.md`.
 
-## Not decided yet
+## See also
 
-- Command words (`WORD_DICT`), including one to start the interface.
+- Commands (including `ui` to start the interface) and automatic sync: `docs/workflow.md`
