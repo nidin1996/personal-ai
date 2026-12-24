@@ -1,5 +1,5 @@
 /data/*
-**/__pycache__/ 
+**/__pycache__/*
 
 #======================================================
 # DO NOT EVER TOUCH THESE FILES IN THE LOCAL REPOSITORY
