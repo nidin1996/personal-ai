@@ -11,11 +11,10 @@ Status flows both ways:
 from datetime import date
 from pathlib import Path
 
+from agents.names import color_of
 from config import BOARDS_DIR, PLANS_DIR
-from integrations.jantt_files import DONE_STATUSES, SCHEMA_URL, read_doc, write_doc
+from integrations.jantt_files import DONE_STATUSES, SCHEMA_URL, has_started, read_doc, write_doc
 
-# One colour per idea on the board.
-IDEA_COLORS = ["#38BDF8", "#F59E0B", "#10B981", "#A78BFA", "#F43F5E", "#14B8A6", "#EAB308", "#6366F1"]
 PRIORITY_RANK = {"urgent": 0, "high": 1, "medium": 2, "low": 3}
 
 
@@ -24,7 +23,26 @@ def board_path(day: date) -> Path:
 
 
 def _plan_files() -> list[Path]:
+    """Running ideas' files (parked/ and refined/ are subfolders, so left out)."""
     return sorted(Path(PLANS_DIR).glob("idea-*.json"))
+
+
+def idea_name(doc: dict) -> str:
+    """The ore of a running idea's file ("malachite"); "" for files without a code."""
+    return (doc["meta"].get("garamChaiCode") or "")[7:]
+
+
+def refresh_stages() -> list[str]:
+    """Mark running ideas whose first task has started as smelting.
+    Returns the names that changed."""
+    from memory.db import mark_smelting
+
+    changed = []
+    for path in _plan_files():
+        doc = read_doc(path)
+        if has_started(doc) and mark_smelting(int(doc["meta"]["garamChaiIdeaId"])):
+            changed.append(idea_name(doc))
+    return changed
 
 
 def _latest_board(up_to: date) -> Path | None:
@@ -66,6 +84,7 @@ def push_changes(cards: list[dict]) -> int:
                 dirty, changed = True, changed + 1
         if dirty:
             write_doc(path, doc)
+    refresh_stages()
     return changed
 
 
@@ -99,16 +118,17 @@ def build_board(day: date | None = None) -> tuple[Path, int]:
     existing = {t["id"]: t for t in (read_doc(path) or {}).get("tasks", [])}
 
     categories, cards = {}, []
-    for i, plan_file in enumerate(_plan_files()):
+    for plan_file in _plan_files():
         doc = read_doc(plan_file)
         idea_id = int(doc["meta"]["garamChaiIdeaId"])
-        cat = f"idea-{idea_id}"
+        name = idea_name(doc) or f"i{idea_id}"
+        cat = f"idea-{name}"
         for task in doc.get("tasks", []):
             if task.get("milestone") or task.get("status") in DONE_STATUSES:
                 continue
             if date.fromisoformat(task["start"]) > day:
                 continue  # not started yet
-            card_id = f"{day.isoformat()}-i{idea_id}-{task['id']}"  # task ids repeat across ideas
+            card_id = f"{day.isoformat()}-{name}-{task['id']}"  # task ids repeat across ideas
             prior = existing.get(card_id, {})
             overdue = date.fromisoformat(task["end"]) < day
             cards.append({
@@ -134,7 +154,7 @@ def build_board(day: date | None = None) -> tuple[Path, int]:
                     "progressAtBuild": task.get("progress", 0.0),
                 },
             })
-            categories[cat] = {"label": doc["meta"]["title"], "color": IDEA_COLORS[i % len(IDEA_COLORS)]}
+            categories[cat] = {"label": doc["meta"]["title"], "color": color_of(name)}
 
     # Today's routines (manual entries) as cards. They already have a calendar
     # slot, so the time blocker skips them; their status lives only on the board.
@@ -157,10 +177,11 @@ def build_board(day: date | None = None) -> tuple[Path, int]:
 
     # Cards already finished today stay on today's board, so you can see them.
     built_ids = {c["id"] for c in cards}
+    running = {int(read_doc(f)["meta"]["garamChaiIdeaId"]) for f in _plan_files()}
     for card_id, card in existing.items():
         idea = (card.get("fields") or {}).get("ideaId")
-        if idea is not None and not (Path(PLANS_DIR) / f"idea-{idea}.json").exists():
-            continue  # the idea was removed
+        if idea is not None and int(idea) not in running:
+            continue  # the idea was removed, parked or refined
         if card_id not in built_ids and card.get("status") in DONE_STATUSES:
             cards.append(card)
             categories.setdefault(card["category"], {"label": card["category"], "color": "#94A3B8"})
