@@ -3,7 +3,14 @@ import sqlite3
 from pathlib import Path
 from config import DB_PATH
 from agents.matcher import cosine
+from agents.names import (
+    CONCENTRATE, COUNTRIES, ORES, PROSPECT, REFINED, RUNNING, SMELTING,
+    make_code, pick_free, today_stamp,
+)
 from agents.schemas import ConceptCard, IdeaPlan
+
+# An idea row's plan is "" while it is a prospect (not planned yet).
+NO_PLAN = ""
 
 
 def _connect() -> sqlite3.Connection:
@@ -34,16 +41,29 @@ def init_db() -> None:
                 plan TEXT NOT NULL,
                 scope TEXT,
                 embedding TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                code TEXT,
+                name TEXT,
+                stage TEXT
             )
         """)
 
-        # Ideas saved before scope/embedding existed: add the columns empty and
-        # let backfill fill them in.
+        # Older databases: add missing columns empty. scope/embedding are filled
+        # in by backfill; code/name/stage by scripts/migrate_names.py.
         cols = _columns(conn, "ideas")
-        for col in ("scope", "embedding"):
+        for col in ("scope", "embedding", "code", "name", "stage"):
             if col not in cols:
                 conn.execute(f"ALTER TABLE ideas ADD COLUMN {col} TEXT")
+        # A code is never repeated, and an open name (ore or country) is held by
+        # one item at a time. The database enforces both, so the CLI and the
+        # Copilot bridge can't hand out the same name at once.
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ideas_code ON ideas(code)")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ideas_open_name ON ideas(name) "
+            f"WHERE stage != '{REFINED}'"
+        )
+        # Codes an idea gave up when it was parked or assayed: never handed out again.
+        conn.execute("CREATE TABLE IF NOT EXISTS retired_codes (code TEXT PRIMARY KEY)")
 
         # Conversation memory: every message, and which idea it was about.
         conn.execute("""
@@ -58,44 +78,102 @@ def init_db() -> None:
         """)
 
 
-def save_idea(raw_text: str, card: ConceptCard, plan: IdeaPlan, embedding: list[float]) -> int:
+def _taken(conn: sqlite3.Connection, stamp: str | None = None) -> set[str]:
+    """Names held by open items. With `stamp`, also names already used in a code
+    on that date (e.g. a refined 261224-malachite), since codes never repeat."""
+    taken = {r["name"] for r in conn.execute(
+        f"SELECT name FROM ideas WHERE name IS NOT NULL AND stage != '{REFINED}'"
+    )}
+    if stamp:
+        for table in ("ideas", "retired_codes"):
+            taken |= {r["code"][7:] for r in conn.execute(
+                f"SELECT code FROM {table} WHERE code LIKE ?", (f"{stamp}-%",)
+            )}
+    return taken
+
+
+def free_names() -> tuple[list[str], list[str]]:
+    """(free ores, free countries) for a new idea saved today."""
     with _connect() as conn:
+        taken = _taken(conn, today_stamp())
+    return sorted(set(ORES) - taken), sorted(set(COUNTRIES) - taken)
+
+
+def unmigrated_count() -> int:
+    """Ideas saved before codes existed (fix with scripts/migrate_names.py)."""
+    with _connect() as conn:
+        return conn.execute("SELECT COUNT(*) FROM ideas WHERE code IS NULL").fetchone()[0]
+
+
+def save_idea(raw_text: str, card: ConceptCard, plan: IdeaPlan | None, embedding: list[float]) -> dict | None:
+    """Save a new idea and give it a name. Returns the saved row as a dict, or
+    None if every ore and every country is taken (nothing is saved then).
+
+    With a plan it becomes a running idea (concentrate) with a random free ore.
+    Without one, or if the last ore was taken meanwhile, it becomes a prospect
+    with a random free country, and is not planned.
+    """
+    stamp = today_stamp()
+    with _connect() as conn:
+        taken = _taken(conn, stamp)
+        ore = pick_free(ORES, taken) if plan is not None else None
+        if ore:
+            name, stage, plan_json = ore, CONCENTRATE, plan.model_dump_json()
+        else:
+            name, stage, plan_json = pick_free(COUNTRIES, taken), PROSPECT, NO_PLAN
+        if name is None:
+            return None
         cur = conn.execute(
             """
-            INSERT INTO ideas (raw_text, title, tags, plan, scope, embedding)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO ideas (raw_text, title, tags, plan, scope, embedding, code, name, stage)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 raw_text,
                 card.title,
                 json.dumps(card.tags),
-                plan.model_dump_json(),
+                plan_json,
                 card.scope,
                 json.dumps(embedding),
+                make_code(stamp, name),
+                name,
+                stage,
             ),
         )
-        return int(cur.lastrowid)
+        idea_id = int(cur.lastrowid)
+    return dict(get_idea(idea_id))
+
+
+_STAGE_ORDER = f"""CASE stage WHEN '{SMELTING}' THEN 0 WHEN '{CONCENTRATE}' THEN 1
+                   WHEN '{PROSPECT}' THEN 2 ELSE 3 END"""
 
 
 def list_ideas() -> list[sqlite3.Row]:
+    """Every idea: running first, then prospects, then refined; newest first in each."""
     with _connect() as conn:
         return conn.execute(
-            "SELECT id, title, tags, created_at FROM ideas ORDER BY id DESC"
+            "SELECT id, code, name, stage, title, tags, created_at FROM ideas "
+            f"ORDER BY {_STAGE_ORDER}, code DESC"
         ).fetchall()
 
 
 def find_similar_ideas(embedding: list[float], min_score: float, k: int = 5) -> list[dict]:
-    """The k saved ideas closest in meaning to `embedding`, best first."""
+    """The k running ideas closest in meaning to `embedding`, best first.
+    Prospects and refined ideas are not offered as continuations."""
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT id, title, scope, embedding FROM ideas WHERE embedding IS NOT NULL"
+            "SELECT id, code, name, title, scope, embedding FROM ideas "
+            f"WHERE embedding IS NOT NULL AND stage IN ('{RUNNING[0]}', '{RUNNING[1]}')"
         ).fetchall()
 
     scored = []
     for row in rows:
         score = cosine(embedding, json.loads(row["embedding"]))
         if score >= min_score:
-            scored.append({"id": row["id"], "title": row["title"], "scope": row["scope"], "score": score})
+            scored.append({
+                "id": row["id"], "code": row["code"], "name": row["name"],
+                "title": row["title"], "scope": row["scope"], "score": score,
+            })
     return sorted(scored, key=lambda m: m["score"], reverse=True)[:k]
 
 
@@ -110,7 +188,9 @@ def set_scope_and_embedding(idea_id: int, scope: str, embedding: list[float]) ->
 def get_idea(idea_id: int) -> sqlite3.Row | None:
     with _connect() as conn:
         return conn.execute(
-            "SELECT id, raw_text, title, tags, plan, scope FROM ideas WHERE id = ?", (idea_id,)
+            "SELECT id, raw_text, title, tags, plan, scope, code, name, stage, created_at "
+            "FROM ideas WHERE id = ?",
+            (idea_id,),
         ).fetchone()
 
 
@@ -128,9 +208,65 @@ def get_plan(idea_id: int) -> tuple[str, IdeaPlan] | None:
         row = conn.execute(
             "SELECT title, plan FROM ideas WHERE id = ?", (idea_id,)
         ).fetchone()
-    if row is None:
+    if row is None or row["plan"] == NO_PLAN:
         return None
     return row["title"], IdeaPlan.model_validate_json(row["plan"])
+
+
+# ---------- stages (docs/naming.md) ----------
+
+def _stamp_of(conn: sqlite3.Connection, idea_id: int) -> str:
+    return conn.execute("SELECT code FROM ideas WHERE id = ?", (idea_id,)).fetchone()["code"][:6]
+
+
+def _rename(conn: sqlite3.Connection, idea_id: int, name: str, stage: str) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO retired_codes (code) SELECT code FROM ideas WHERE id = ?", (idea_id,)
+    )
+    conn.execute(
+        "UPDATE ideas SET name = ?, stage = ?, code = ? WHERE id = ?",
+        (name, stage, make_code(_stamp_of(conn, idea_id), name), idea_id),  # the date never changes
+    )
+
+
+def assay_idea(idea_id: int, plan: IdeaPlan) -> dict | None:
+    """Prospect -> concentrate: a random free ore, and the plan. Frees the
+    prospect's country. Returns the updated row, or None if no ore is free."""
+    with _connect() as conn:
+        ore = pick_free(ORES, _taken(conn, _stamp_of(conn, idea_id)))
+        if ore is None:
+            return None
+        _rename(conn, idea_id, ore, CONCENTRATE)
+        conn.execute("UPDATE ideas SET plan = ? WHERE id = ?", (plan.model_dump_json(), idea_id))
+    return dict(get_idea(idea_id))
+
+
+def park_idea(idea_id: int) -> dict | None:
+    """Running -> prospect: a random free country; the ore is freed. The plan is
+    kept, to offer it again on assay. Returns the updated row, or None if no
+    country is free."""
+    with _connect() as conn:
+        country = pick_free(COUNTRIES, _taken(conn, _stamp_of(conn, idea_id)))
+        if country is None:
+            return None
+        _rename(conn, idea_id, country, PROSPECT)
+    return dict(get_idea(idea_id))
+
+
+def refine_idea(idea_id: int) -> None:
+    """Running -> refined. Its ore is free again (the open-name rule ignores
+    refined ideas); the code stays as a record."""
+    with _connect() as conn:
+        conn.execute("UPDATE ideas SET stage = ? WHERE id = ?", (REFINED, idea_id))
+
+
+def mark_smelting(idea_id: int) -> bool:
+    """Concentrate -> smelting (the first task has started). True if it changed."""
+    with _connect() as conn:
+        cur = conn.execute(
+            "UPDATE ideas SET stage = ? WHERE id = ? AND stage = ?", (SMELTING, idea_id, CONCENTRATE)
+        )
+        return cur.rowcount > 0
 
 
 # ---------- conversation memory ----------
