@@ -1,19 +1,20 @@
 """One Gantt chart with every idea on it.
 
 PLANS_DIR/all-ideas.json is rebuilt from the idea files each time it is
-opened: one colour per idea, tasks grouped by idea, dependencies kept.
+opened: each idea in its ore's colour, tasks grouped by idea, dependencies kept.
 Status and progress changes made in it are copied back to the idea files
 (dates are not: reschedule inside an idea's own chart).
 """
 from pathlib import Path
 
+from agents.names import color_of, title_label
 from config import PLANS_DIR
-from integrations.daily_board import IDEA_COLORS, _plan_files, push_changes
+from integrations.daily_board import _plan_files, idea_name, push_changes
 from integrations.jantt_files import SCHEMA_URL, read_doc, write_doc
 
 
-def _scoped(idea_id: int, task_id: str) -> str:
-    return f"i{idea_id}-{task_id}"
+def _scoped(name: str, task_id: str) -> str:
+    return f"{name}-{task_id}"
 
 
 def portfolio_path() -> Path:
@@ -35,19 +36,20 @@ def build_portfolio() -> tuple[Path, int]:
     for i, plan_file in enumerate(plan_files):
         doc = read_doc(plan_file)
         idea_id = int(doc["meta"]["garamChaiIdeaId"])
-        cat = f"idea-{idea_id}"
-        categories[cat] = {"label": f"#{idea_id} {doc['meta']['title']}", "color": IDEA_COLORS[i % len(IDEA_COLORS)]}
+        name = idea_name(doc) or f"i{idea_id}"
+        cat = f"idea-{name}"
+        categories[cat] = {"label": doc["meta"]["title"], "color": color_of(name)}
         for task in doc.get("tasks", []):
             if task.get("_deleted"):
                 continue
             copy = {k: v for k, v in task.items() if k != "fields"}
             # Task ids repeat across ideas ("1.1-..."), so prefix them with the idea.
-            copy["id"] = _scoped(idea_id, task["id"])
+            copy["id"] = _scoped(name, task["id"])
             if task.get("dependsOn"):
                 deps = task["dependsOn"]
-                copy["dependsOn"] = [_scoped(idea_id, d) for d in deps] if isinstance(deps, list) else _scoped(idea_id, deps)
+                copy["dependsOn"] = [_scoped(name, d) for d in deps] if isinstance(deps, list) else _scoped(name, deps)
             if task.get("wbs"):
-                copy["wbs"] = f"{idea_id}.{task['wbs']}"
+                copy["wbs"] = f"{i + 1}.{task['wbs']}"
             copy["category"] = cat  # colour by idea; the phase stays in "phase"
             copy["fields"] = {
                 **(task.get("fields") or {}),
@@ -57,7 +59,7 @@ def build_portfolio() -> tuple[Path, int]:
                 "progressAtBuild": task.get("progress"),
             }
             if task.get("milestone"):
-                copy["label"] = f"#{idea_id} {task['label']}"
+                copy["label"] = f"{title_label(name)} · {task['label']}"
             tasks.append(copy)
             starts.append(task["start"])
             ends.append(task["end"])
@@ -65,7 +67,7 @@ def build_portfolio() -> tuple[Path, int]:
     doc = {
         "$schema": SCHEMA_URL,
         "meta": {
-            "title": f"All ideas ({len(plan_files)})",
+            "title": f"All running ideas ({len(plan_files)})",
             "start": min(starts) if starts else None,
             "end": max(ends) if ends else None,
             "scale": "month",
