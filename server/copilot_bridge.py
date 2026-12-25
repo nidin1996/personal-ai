@@ -31,6 +31,7 @@ from starlette.routing import Route
 from agents.contextualizer import contextualize
 from agents.extractor import extract_idea
 from agents.matcher import embed, judge_continuation
+from agents.names import PROSPECT, RUNNING
 from agents.planner import plan_idea, revise_plan
 from agents.schemas import CopilotIntent, IdeaPlan
 from config import BRIDGE_PORT, JUDGE_MODEL, PLANNER_MODEL, SIMILARITY_THRESHOLD, get_llm
@@ -42,7 +43,7 @@ from integrations.jantt_files import (
     removed_task_ids,
     write_doc,
 )
-from memory.db import find_similar_ideas, get_idea, init_db, save_idea, update_idea
+from memory.db import find_similar_ideas, free_names, get_idea, init_db, save_idea, update_idea
 
 MODEL_ID = "garam-chai"
 PLAN_BLOCK = re.compile(r"### CURRENT PLAN AST\s*```json\s*(.*?)```", re.S)
@@ -102,15 +103,18 @@ def _reply(summary: str, doc: dict, deleted: list[str]) -> str:
 def handle_revise(idea_id: int, text: str, current: dict | None, lead: str = "") -> str:
     row = get_idea(idea_id)
     if row is None:
-        return f"I couldn't find idea #{idea_id} in garam-chai's memory."
+        return "I couldn't find this idea in garam-chai's memory."
+    if row["stage"] not in RUNNING:
+        return f"{row['code']} is {row['stage']}, so its plan can't be revised here."
     plan = revise_plan(row["title"], row["raw_text"], IdeaPlan.model_validate_json(row["plan"]), text)
     update_idea(idea_id, text, plan)
-    previous = current if idea_id_of(current) == idea_id else read_doc(plan_path(idea_id))
-    doc = plan_to_jantt(idea_id, row["title"], plan, previous)
-    write_doc(plan_path(idea_id), doc)
+    path = plan_path(row["code"])
+    previous = current if idea_id_of(current) == idea_id else read_doc(path)
+    doc = plan_to_jantt(idea_id, row["title"], plan, previous, code=row["code"])
+    write_doc(path, doc)
     deleted = removed_task_ids(current, doc)
     summary = (
-        f"{lead}Revised idea #{idea_id} “{row['title']}”: "
+        f"{lead}Revised {row['code']} “{row['title']}”: "
         f"{sum(1 for t in doc['tasks'] if not t.get('milestone'))} tasks, now ending {doc['meta']['end']}."
     )
     return _reply(summary, doc, deleted)
@@ -125,13 +129,22 @@ def handle_new_idea(text: str, current: dict | None) -> str:
         if verdict.is_continuation:
             return handle_revise(verdict.idea_id, text, current, lead=f"This continues a saved idea ({verdict.reason}) ")
 
-    plan = plan_idea(text, card)
-    idea_id = save_idea(text, card, plan, embedding)
-    doc = plan_to_jantt(idea_id, card.title, plan)
-    write_doc(plan_path(idea_id), doc)
+    free_ores, free_countries = free_names()
+    if not free_ores and not free_countries:
+        return ("All 8 ores and all 4 prospect countries are taken, so this idea wasn't saved. "
+                "Finish, park or remove an idea in the garam-chai CLI first.")
+    plan = plan_idea(text, card) if free_ores else None
+    row = save_idea(text, card, plan, embedding)
+    if row is None:
+        return "Every name was taken just now, so this idea wasn't saved."
+    if row["stage"] == PROSPECT:
+        return (f"All 8 ores are taken, so “{card.title}” waits as prospect {row['code']}, unplanned. "
+                f"Assay it in the garam-chai CLI ('assay {row['name']}') once an ore is free.")
+    doc = plan_to_jantt(row["id"], card.title, plan, code=row["code"])
+    write_doc(plan_path(row["code"]), doc)
     deleted = removed_task_ids(current, doc)
     summary = (
-        f"Planned new idea #{idea_id} “{card.title}” ({', '.join(card.tags)}): "
+        f"Planned new idea {row['code']} “{card.title}” ({', '.join(card.tags)}): "
         f"{sum(1 for t in doc['tasks'] if not t.get('milestone'))} tasks, "
         f"{doc['meta']['start']} → {doc['meta']['end']}."
     )
@@ -151,7 +164,7 @@ def resolve_follow_up(messages: list[dict], current: dict | None) -> str:
     history = [(r, re.sub(r"```json.*?```", "[plan]", c, flags=re.S)) for r, c in history[-10:]]
     idea_id = idea_id_of(current)
     row = get_idea(idea_id) if idea_id is not None else None
-    focus = f"#{row['id']} {row['title']}: {row['scope'] or ''}" if row else None
+    focus = f"{row['name']} ({row['title']}): {row['scope'] or ''}" if row else None
     return contextualize(latest, history, focus).standalone.strip() or latest
 
 
