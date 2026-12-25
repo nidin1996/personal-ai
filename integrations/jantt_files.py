@@ -1,6 +1,11 @@
 """Convert idea plans to Jantt JSON, and read/write/open Jantt files.
 
-Each idea gets one file, PLANS_DIR/idea-<id>.json. Tasks are scheduled back to
+Each running idea gets one file, PLANS_DIR/idea-<code>.json, e.g.
+idea-261224-malachite.json (see docs/naming.md). Parked ideas' files wait in
+PLANS_DIR/parked/, refined ones are kept in PLANS_DIR/refined/; only the files
+directly in PLANS_DIR appear on the daily board and the combined chart.
+Inside each file, meta.garamChaiIdeaId is the idea's hidden database id: it
+never changes, while the code does when a prospect is assayed. Tasks are scheduled back to
 back on working days (Mon-Fri), one phase after another. Task ids are stable
 across revisions so statuses set in Jantt survive, and ids are never reused
 (Jantt's Copilot refuses to re-add an id it has seen deleted).
@@ -12,6 +17,7 @@ import subprocess
 from datetime import date, timedelta
 from pathlib import Path
 
+from agents.names import title_label
 from agents.schemas import IdeaPlan
 from config import JANTT_CLI, JANTT_SCHEMA_PATH, PLANS_DIR
 
@@ -73,7 +79,8 @@ def _groups(tasks: list) -> list[list]:
     return groups
 
 
-def plan_to_jantt(idea_id: int, title: str, plan: IdeaPlan, previous: dict | None = None) -> dict:
+def plan_to_jantt(idea_id: int, title: str, plan: IdeaPlan, previous: dict | None = None,
+                  code: str | None = None) -> dict:
     """Build a Jantt document. `previous` is the idea's current Jantt document, if any:
     its start date, matching task ids, statuses and progress are kept.
 
@@ -165,7 +172,7 @@ def plan_to_jantt(idea_id: int, title: str, plan: IdeaPlan, previous: dict | Non
     return {
         "$schema": SCHEMA_URL,
         "meta": {
-            "title": title[:1].upper() + title[1:],
+            "title": (f"{title_label(code[7:])} · " if code else "") + title[:1].upper() + title[1:],
             "start": start.isoformat(),
             "end": max(t["end"] for t in tasks),
             "scale": "week",
@@ -174,6 +181,7 @@ def plan_to_jantt(idea_id: int, title: str, plan: IdeaPlan, previous: dict | Non
             "showCriticalPath": True,
             "autoCascade": False,
             "garamChaiIdeaId": idea_id,
+            **({"garamChaiCode": code} if code else {}),
             "garamChaiRevision": revision,
             "garamChaiIdScheme": ID_SCHEME,
             "garamChaiUsedIds": sorted(used | issued),
@@ -208,8 +216,23 @@ def idea_id_of(doc: dict | None) -> int | None:
 
 # ---------- files ----------
 
-def plan_path(idea_id: int) -> Path:
-    return Path(PLANS_DIR) / f"idea-{idea_id}.json"
+def plan_path(code: str, folder: str = "") -> Path:
+    """Where an idea's Jantt file lives. folder: "" (running), "parked" or "refined"."""
+    return Path(PLANS_DIR) / folder / f"idea-{code}.json"
+
+
+def has_started(doc: dict | None) -> bool:
+    """True once any task has a status other than not-started, or any progress."""
+    return any(
+        t.get("status") not in (None, "not-started") or (t.get("progress") or 0) > 0
+        for t in (doc or {}).get("tasks", [])
+        if not t.get("milestone") and not t.get("_deleted")
+    )
+
+
+def all_done(doc: dict | None) -> bool:
+    tasks = [t for t in (doc or {}).get("tasks", []) if not t.get("milestone") and not t.get("_deleted")]
+    return bool(tasks) and all(t.get("status") in DONE_STATUSES for t in tasks)
 
 
 def read_doc(path: Path) -> dict | None:
@@ -239,10 +262,27 @@ def write_doc(path: Path, doc: dict) -> Path:
     return path
 
 
-def export_idea(idea_id: int, title: str, plan: IdeaPlan) -> Path:
-    """Write (or refresh) the idea's Jantt file, keeping statuses set in Jantt."""
-    path = plan_path(idea_id)
-    return write_doc(path, plan_to_jantt(idea_id, title, plan, read_doc(path)))
+def export_idea(idea_id: int, code: str, title: str, plan: IdeaPlan) -> Path:
+    """Write (or refresh) a running idea's Jantt file, keeping statuses set in Jantt."""
+    path = plan_path(code)
+    return write_doc(path, plan_to_jantt(idea_id, title, plan, read_doc(path), code=code))
+
+
+def move_doc(src: Path, dst: Path, code: str | None = None) -> Path | None:
+    """Move an idea's file (e.g. into parked/), updating its code. None if there was no file."""
+    doc = read_doc(src)
+    if doc is None:
+        return None
+    if code:
+        meta = doc["meta"]
+        old = meta.get("garamChaiCode")
+        meta["garamChaiCode"] = code
+        prefix = f"{title_label(old[7:])} · " if old else ""
+        if prefix and meta.get("title", "").startswith(prefix):
+            meta["title"] = f"{title_label(code[7:])} · " + meta["title"][len(prefix):]
+    write_doc(dst, doc)
+    src.unlink()
+    return dst
 
 
 _open_viewers: list[subprocess.Popen] = []
